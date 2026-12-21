@@ -8,13 +8,18 @@ branding:
 # Minimal use (the job needs `permissions: id-token: write`):
 #
 #   - uses: actions/checkout@v7
-#   - uses: sbombox-hq/action@v1
+#   - uses: SBOMBox-HQ/action@v1
 #     with:
 #       project: <project-uuid>
 #
 # Every run is recorded: the SBOM is uploaded (with the verified repository,
 # commit and run attached) *before* any quality gate fails the job, and a copy
 # is kept as a workflow artifact.
+#
+# Nothing is fetched and run from sbombox.com: the installer ships with this
+# Action, the CLI version is pinned per Action release with the SHA-256 of
+# every package (cli.lock.txt), and uv and syft are checked against SHA-256
+# values written in the installer.
 
 inputs:
   project:
@@ -43,6 +48,21 @@ inputs:
     description: "Fail the job if the quality score (0-10) is below this. 0 turns the gate off."
     required: false
     default: "0"
+  fail-on-gate:
+    description: >-
+      false (default): upload without waiting. true: wait for SBOMBox to check the uploaded SBOM
+      against the project's policies and gates (minimum score, banned licenses, known exploited
+      vulnerabilities, compliance) and fail the job unless it passes. When the job has no credentials
+      at all (forked pull requests: no token and no OIDC identity), there is nothing to check, so
+      gate-status is skipped, a warning is printed and the job is not failed. Once credentials exist,
+      any failure to upload or to read the verdict sets gate-status to error and fails the job, even
+      with upload: auto, so a rejected SBOM cannot skip the gate.
+    required: false
+    default: "false"
+  gate-timeout:
+    description: "Seconds to wait for the verdict when fail-on-gate is true."
+    required: false
+    default: "300"
   profiles:
     description: "Compliance profiles to check, comma-separated (e.g. ntia-2021). Shown in the job summary."
     required: false
@@ -50,9 +70,20 @@ inputs:
   upload:
     description: >-
       auto (default): upload when the job can authenticate, otherwise skip with a notice (e.g. pull
-      requests from forks). true: always upload, fail without credentials. false: never upload.
+      requests from forks). If the upload is refused or fails (plan limit, CI identity not trusted,
+      server error, signing not on the plan), print a warning and keep the job green, unless
+      fail-on-gate is true (then the job fails). true: always upload, and fail the job if the upload
+      fails. false: never upload.
     required: false
     default: "auto"
+  sign:
+    description: >-
+      false (default): do not sign. auto: sign the SBOM keylessly with Sigstore when the job has an
+      OIDC identity and the SBOM is uploaded, so SBOMBox records it as P3 (signed). true: always
+      sign, fail without an identity. Signing records the workflow's identity (repository, workflow
+      file, ref and commit) in Sigstore's public transparency log, which is why it is opt-in.
+    required: false
+    default: "false"
   token:
     description: "Optional SBOMBox API token. Leave empty to authenticate keylessly with the job's OIDC identity."
     required: false
@@ -66,9 +97,13 @@ inputs:
     required: false
     default: "sbom"
   version:
-    description: "Pin a CLI version, e.g. 0.2.0. Default: the current version published by SBOMBox (versions below its minimum are refused)."
+    description: >-
+      CLI version. Empty (default): the version pinned in this Action release, installed with every
+      package checked against its SHA-256. latest: the current version published by SBOMBox (reuses a
+      CLI already on the runner). Or an exact version, e.g. 0.2.0, installed from PyPI without hash
+      pinning. Versions below the server's minimum are refused.
     required: false
-    default: "latest"
+    default: ""
   generators:
     description: >-
       SBOM generators to install: syft, cyclonedx-py, cyclonedx-npm, cdxgen, auto, all or none,
@@ -86,13 +121,17 @@ inputs:
     required: false
     default: ""
   syft-version:
-    description: "syft version to install."
+    description: >-
+      syft version to install. The default is checked against a SHA-256 in the installer; other
+      versions only against the checksums file of their release.
     required: false
     default: "v1.57.1"
   installer-url:
-    description: "Installer to run. Point at an internal mirror if runners cannot reach sbombox.com."
+    description: >-
+      Empty (default): run the installer that ships with this Action. Set a URL only to run a
+      different installer, e.g. from an internal mirror; it is downloaded and run as is.
     required: false
-    default: "https://sbombox.com/install.sh"
+    default: ""
   api-url:
     description: "SBOMBox API URL (self-hosted deployments)."
     required: false
@@ -115,11 +154,26 @@ outputs:
     description: "ID of the uploaded SBOM in SBOMBox."
     value: ${{ steps.push.outputs.sbom-id }}
   provenance-level:
-    description: "P2 when uploaded keylessly (identity verified by SBOMBox), P1 with a token, P0 otherwise."
+    description: "P3 when signed and the signer matches the project's CI trust rules, P2 when uploaded keylessly (identity verified by SBOMBox), P1 with a token, P0 otherwise."
     value: ${{ steps.push.outputs.provenance-level }}
+  signed:
+    description: "true when the SBOM was signed with Sigstore."
+    value: ${{ steps.sign.outputs.signed || 'false' }}
+  bundle-path:
+    description: "Path of the Sigstore bundle, when signed."
+    value: ${{ steps.sign.outputs.bundle-path }}
   policy-status:
     description: "pass or fail: the result of the fail-under gate."
     value: ${{ steps.score.outputs.policy-status }}
+  gate-status:
+    description: >-
+      SBOMBox's verdict when fail-on-gate is true: pass, fail, error (the upload or the check failed,
+      or the SBOM was rejected), pending (no answer in time) or skipped (no credentials, e.g. forked
+      pull requests; the job is not failed). Empty otherwise.
+    value: ${{ steps.push.outputs.gate-status }}
+  gate-summary:
+    description: "One-line explanation of gate-status."
+    value: ${{ steps.push.outputs.gate-summary }}
 
 runs:
   using: "composite"
@@ -130,19 +184,55 @@ runs:
     - name: Install SBOMBox CLI and SBOM generator
       shell: bash
       env:
-        SBOMBOX_VERSION: ${{ inputs.version != 'latest' && inputs.version || '' }}
+        INPUT_VERSION: ${{ inputs.version }}
+        SIGN: ${{ inputs.sign }}
         SBOMBOX_SYFT_VERSION: ${{ inputs.syft-version }}
         SBOMBOX_GENERATORS: ${{ inputs.generators }}
         SBOMBOX_NO_MODIFY_PATH: "1"
+        SBOMBOX_API_URL: ${{ inputs.api-url }}
         INSTALLER_URL: ${{ inputs.installer-url }}
       run: |
-        # One installer for the CLI and a pinned, checksum-verified generator.
-        # A CLI already on the runner is reused when no version is requested.
-        if [ -z "$SBOMBOX_VERSION" ] && command -v sbombox >/dev/null; then
-          export SBOMBOX_SKIP_CLI=1
+        # The installer and the pinned CLI lock files ship with this Action,
+        # so the code that runs is fixed by the Action ref the workflow uses.
+        installer="$GITHUB_ACTION_PATH/install.sh"
+        if [ -n "$INSTALLER_URL" ]; then
+          echo "::notice title=SBOMBox installer::Running the installer from $INSTALLER_URL instead of the one in this Action."
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/sbombox-install.sh" "$INSTALLER_URL"
+          installer="$RUNNER_TEMP/sbombox-install.sh"
         fi
-        curl -fsSL "$INSTALLER_URL" | sh
-        echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+        # The programs this step installs (CLI, uv, syft, generator shims) go
+        # in a directory of its own under RUNNER_TEMP, not in the runner's
+        # ~/.local/bin (self-hosted runners), and a later use of this Action
+        # in the same job, with another version, is not shadowed by this one.
+        # uv keeps its cache, Python builds and tool environments in its
+        # usual place under the home directory.
+        dir="$(mktemp -d "$RUNNER_TEMP/sbombox-XXXXXX")"
+        export SBOMBOX_BIN_DIR="$dir/bin" SBOMBOX_HOME="$dir/home" SBOMBOX_UV_DIR="$dir/bin" UV_TOOL_BIN_DIR="$dir/bin"
+        reuse=""
+        case "$INPUT_VERSION" in
+          "")
+            lock="cli.lock.txt"
+            [ "$SIGN" = "false" ] || lock="cli-sigstore.lock.txt"
+            export SBOMBOX_CLI_LOCK="$GITHUB_ACTION_PATH/$lock" ;;
+          latest)
+            # A CLI already on the runner is reused, but not one an earlier
+            # use of this Action installed.
+            reuse="$(command -v sbombox || true)"
+            case "$reuse" in "$RUNNER_TEMP"/sbombox-*) reuse="" ;; esac
+            [ -z "$reuse" ] || export SBOMBOX_SKIP_CLI=1
+            [ "$SIGN" = "false" ] || export SBOMBOX_EXTRAS=sigstore ;;
+          *)
+            export SBOMBOX_VERSION="$INPUT_VERSION"
+            [ "$SIGN" = "false" ] || export SBOMBOX_EXTRAS=sigstore ;;
+        esac
+        sh "$installer"
+        if [ -n "$reuse" ]; then
+          ln -sf "$reuse" "$SBOMBOX_BIN_DIR/sbombox"
+          echo "::notice title=SBOMBox CLI::version: latest reuses $("$reuse" --version 2>/dev/null || echo 'sbombox (version unknown)') already on the runner at $reuse"
+        fi
+        test -x "$SBOMBOX_BIN_DIR/sbombox" || { echo "::error::sbombox was not installed in $SBOMBOX_BIN_DIR"; exit 1; }
+        # Later lines win, so this directory comes first for the rest of the job.
+        echo "$SBOMBOX_BIN_DIR" >> "$GITHUB_PATH"
 
     - name: Generate SBOM
       id: generate
@@ -163,7 +253,7 @@ runs:
           set -- --dir "$SCAN_PATH"
         fi
         sbombox generate "$@" --format "$FORMAT" --output "$OUTPUT"
-        echo "sbom-path=$OUTPUT" >> "$GITHUB_OUTPUT"
+        echo "sbom-path=$(printf '%s' "$OUTPUT" | tr '\r\n' '  ')" >> "$GITHUB_OUTPUT"
 
     - name: Score SBOM
       id: score
@@ -179,7 +269,7 @@ runs:
         total, threshold = float(result["total"]), float(sys.argv[2] or 0)
         grade = result["grade"]["value"] if isinstance(result["grade"], dict) else result["grade"]
         print(f"score={total:.1f}")
-        print(f"grade={grade}")
+        print(f"grade={' '.join(str(grade).split())}")
         print(f"policy-status={'fail' if threshold > 0 and total < threshold else 'pass'}")
         PY
 
@@ -209,6 +299,38 @@ runs:
         PY
         done
 
+    - name: Sign the SBOM (Sigstore, keyless)
+      id: sign
+      shell: bash
+      env:
+        MODE: ${{ inputs.sign }}
+        UPLOAD: ${{ inputs.upload }}
+        OUTPUT: ${{ inputs.output }}
+      run: |
+        if [ "$MODE" = "false" ] || { [ "$MODE" = "auto" ] && [ "$UPLOAD" = "false" ]; }; then
+          echo "Signing skipped."; echo "signed=false" >> "$GITHUB_OUTPUT"; exit 0
+        fi
+        if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
+          msg="No OIDC identity to sign with: add 'permissions: id-token: write' to the job."
+          if [ "$MODE" = "true" ]; then echo "::error::$msg"; exit 5; fi
+          echo "::notice title=SBOMBox signing skipped::$msg"; echo "signed=false" >> "$GITHUB_OUTPUT"; exit 0
+        fi
+        if ! sbombox sign --help >/dev/null 2>&1; then
+          msg="sbombox $(sbombox --version 2>/dev/null | sed 's/^sbombox //') cannot sign; set version to a release with \`sbombox sign\`."
+          if [ "$MODE" = "true" ]; then echo "::error::$msg"; exit 5; fi
+          echo "::notice title=SBOMBox signing skipped::$msg"; echo "signed=false" >> "$GITHUB_OUTPUT"; exit 0
+        fi
+        if ! sbombox sign "$OUTPUT"; then
+          # auto is best effort: a Sigstore or OIDC outage must not cost the upload.
+          # Remove any partial bundle, or push would send it and be refused.
+          rm -f "$OUTPUT.sigstore.json"
+          if [ "$MODE" = "true" ]; then echo "::error::Signing failed (sign is true)."; exit 5; fi
+          echo "::warning title=SBOMBox signing failed::Uploading the SBOM unsigned (sign is auto)."
+          echo "signed=false" >> "$GITHUB_OUTPUT"; exit 0
+        fi
+        echo "signed=true" >> "$GITHUB_OUTPUT"
+        echo "bundle-path=$OUTPUT.sigstore.json" >> "$GITHUB_OUTPUT"
+
     - name: Upload to SBOMBox
       id: push
       shell: bash
@@ -218,32 +340,109 @@ runs:
         PROJECT: ${{ inputs.project }}
         SBOMBOX_API_URL: ${{ inputs.api-url }}
         INPUT_TOKEN: ${{ inputs.token }}
+        FAIL_ON_GATE: ${{ inputs.fail-on-gate }}
+        GATE_TIMEOUT: ${{ inputs.gate-timeout }}
       run: |
-        [ -n "$INPUT_TOKEN" ] && export SBOMBOX_TOKEN="$INPUT_TOKEN"
+        [ -z "$INPUT_TOKEN" ] || export SBOMBOX_TOKEN="$INPUT_TOKEN"
+        one_line() { printf '%s' "$1" | tr '\r\n' '  ' | sed 's/\x1b\[[0-9;]*m//g'; }
+        # No credentials (or upload: false), so SBOMBox has nothing to check:
+        # with fail-on-gate the verdict is "skipped" and the job is not failed.
+        skipped() { # skipped TITLE MESSAGE [notice|warning]
+          echo "uploaded=false" >> "$GITHUB_OUTPUT"
+          if [ "$FAIL_ON_GATE" = "true" ]; then
+            echo "gate-status=skipped" >> "$GITHUB_OUTPUT"
+            echo "gate-summary=$(one_line "$2")" >> "$GITHUB_OUTPUT"
+            echo "::warning title=$1 (gate skipped)::$(one_line "$2") fail-on-gate is on, but there is no uploaded SBOM to check, so the job is not failed."
+          else
+            echo "::${3:-notice} title=$1::$(one_line "$2")"
+          fi
+        }
         if [ "$MODE" = "false" ]; then
-          echo "Upload disabled."; exit 0
+          skipped "SBOMBox upload disabled" "upload is false."
+          exit 0
         fi
         if [ -z "${SBOMBOX_TOKEN:-}" ] && [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
           msg="No credentials: add 'permissions: id-token: write' to the job (forked pull requests never get one)."
           if [ "$MODE" = "true" ]; then echo "::error::$msg"; exit 5; fi
-          echo "::notice title=SBOMBox upload skipped::$msg"; exit 0
+          skipped "SBOMBox upload skipped" "$msg"
+          exit 0
         fi
-        sbombox push "$OUTPUT" --project "$PROJECT" --json > "$RUNNER_TEMP/sbombox-push.json"
-        python3 - "$RUNNER_TEMP/sbombox-push.json" >> "$GITHUB_OUTPUT" <<'PY'
+        # Credentials exist: from here on, with fail-on-gate, any failure is a
+        # gate error (enforced in the last step), never "skipped". Otherwise a
+        # pull request could make the server reject its SBOM to skip the gate.
+        gate_error() { # gate_error MESSAGE
+          printf 'uploaded=false\ngate-status=error\ngate-summary=%s\n' "$(one_line "$1")" >> "$GITHUB_OUTPUT"
+        }
+        wait_args=()
+        if [ "$FAIL_ON_GATE" = "true" ]; then
+          # Plain help: on GitHub runners Typer colours it, and the escape codes
+          # split "--fail-on-gate" so grep would never find it.
+          if ! grep -q -- '--fail-on-gate' <<< "$(TERM=dumb NO_COLOR=1 COLUMNS=200 SBOMBOX_NO_TELEMETRY=1 sbombox push --help 2>/dev/null)"; then
+            msg="sbombox $(sbombox --version 2>/dev/null | sed 's/^sbombox //') cannot report gate results; set version to a release with \`sbombox push --fail-on-gate\`."
+            gate_error "$msg"
+            echo "::error::$msg"
+            exit 2
+          fi
+          # Wait here but fail in the last step, after the summary is written.
+          wait_args=(--wait --wait-timeout "$GATE_TIMEOUT")
+        fi
+        rc=0
+        # Wide COLUMNS: keep the CLI's error message on one line.
+        COLUMNS=1000 sbombox push "$OUTPUT" --project "$PROJECT" --json "${wait_args[@]}" \
+          > "$RUNNER_TEMP/sbombox-push.json" 2> "$RUNNER_TEMP/sbombox-push.err" || rc=$?
+        cat "$RUNNER_TEMP/sbombox-push.err" >&2
+        # The CLI prints JSON once the SBOM is stored and, with --wait, the
+        # verdict read. A gate failure still prints it (enforced in the last
+        # step). No JSON: the upload, or reading the verdict, failed.
+        if python3 - "$RUNNER_TEMP/sbombox-push.json" >> "$GITHUB_OUTPUT" <<'PY'
         import json, sys
-        r = json.load(open(sys.argv[1]))
+        try:
+            r = json.load(open(sys.argv[1]))
+        except (OSError, ValueError):
+            sys.exit(1)
+        if not isinstance(r, dict) or not r.get("id"):
+            sys.exit(1)
+        def one_line(value):
+            return " ".join(str(value or "").split())
         print("uploaded=true")
-        print(f"sbom-id={r.get('id', '')}")
-        print(f"provenance-level={r.get('provenance_level', '')}")
+        print(f"sbom-id={one_line(r.get('id'))}")
+        print(f"provenance-level={one_line(r.get('provenance_level'))}")
+        gate = r.get("gate")
+        if gate:
+            print(f"gate-status={one_line(gate.get('status'))}")
+            print(f"gate-summary={one_line(gate.get('summary'))}")
         PY
+        then
+          exit 0
+        fi
+        # The last message line, skipping the CLI's telemetry notice.
+        reason="$(grep -v '^[[:space:]]*$' "$RUNNER_TEMP/sbombox-push.err" | grep -vi 'telemetry' | tail -n 1 || true)"
+        reason="$(one_line "${reason:-sbombox push exited with code $rc}")"
+        if [ "$FAIL_ON_GATE" = "true" ]; then
+          # Fails in the last step, after the summary and artifact.
+          gate_error "Upload or gate check failed: $reason"
+          echo "::error title=SBOMBox upload or gate check failed::$reason"
+          exit 0
+        fi
+        if [ "$MODE" = "true" ]; then
+          echo "uploaded=false" >> "$GITHUB_OUTPUT"
+          echo "::error title=SBOMBox upload failed::$reason"
+          exit $(( rc == 0 ? 1 : rc ))
+        fi
+        # upload: auto without fail-on-gate. Plan limits, an untrusted CI
+        # identity, server errors and signing not on the plan must not break
+        # the customer's build.
+        skipped "SBOMBox upload failed" "$reason The SBOM is kept as a workflow artifact; set upload: true to fail the job instead." warning
+        exit 0
 
     - name: Keep the SBOM with this run
       if: always() && inputs.artifact-name != '' && steps.generate.outcome == 'success'
-      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: ${{ inputs.artifact-name }}
         path: |
           ${{ inputs.output }}
+          ${{ inputs.output }}.sigstore.json
           ${{ runner.temp }}/sbombox-score.json
         if-no-files-found: ignore
         retention-days: 90
@@ -259,6 +458,8 @@ runs:
         UPLOADED: ${{ steps.push.outputs.uploaded }}
         SBOM_ID: ${{ steps.push.outputs.sbom-id }}
         PROVENANCE: ${{ steps.push.outputs.provenance-level }}
+        GATE: ${{ steps.push.outputs.gate-status }}
+        GATE_SUMMARY: ${{ steps.push.outputs.gate-summary }}
         GENERATED: ${{ steps.generate.outcome }}
         IMAGE: ${{ inputs.image }}
       run: |
@@ -275,8 +476,10 @@ runs:
             [ -f "$RUNNER_TEMP/sbombox-compliance.md" ] && cat "$RUNNER_TEMP/sbombox-compliance.md"
             if [ "$UPLOADED" = "true" ]; then
               echo "| Uploaded | \`${SBOM_ID}\` (provenance ${PROVENANCE}) |"
+              [ -z "$GATE" ] || echo "| SBOMBox gate | **${GATE}**: ${GATE_SUMMARY//|/\\|} |"
             else
               echo "| Uploaded | no |"
+              [ -z "$GATE" ] || echo "| SBOMBox gate | **${GATE}**: ${GATE_SUMMARY//|/\\|} |"
             fi
             [ -z "$IMAGE" ] || echo "| Image | \`${IMAGE}\` |"
             echo "| Commit | \`${GITHUB_SHA:0:12}\` on ${GITHUB_HEAD_REF:-$GITHUB_REF_NAME} |"
@@ -291,4 +494,21 @@ runs:
         FAIL_UNDER: ${{ inputs.fail-under }}
       run: |
         echo "::error title=SBOM score too low::Score ${SCORE} is below the minimum ${FAIL_UNDER}."
+        exit 1
+
+    - name: Enforce SBOMBox gate
+      if: >-
+        inputs.fail-on-gate == 'true' && steps.push.outputs.gate-status != 'pass' &&
+        (steps.push.outputs.uploaded == 'true' || steps.push.outputs.gate-status == 'error')
+      shell: bash
+      env:
+        GATE: ${{ steps.push.outputs.gate-status }}
+        GATE_SUMMARY: ${{ steps.push.outputs.gate-summary }}
+        GATE_TIMEOUT: ${{ inputs.gate-timeout }}
+      run: |
+        case "$GATE" in
+          pending) echo "::error title=SBOMBox gate::No verdict within ${GATE_TIMEOUT} seconds. Raise gate-timeout or check the SBOM in SBOMBox." ;;
+          error) echo "::error title=SBOMBox gate error::${GATE_SUMMARY}" ;;
+          *) echo "::error title=SBOMBox gate failed::${GATE_SUMMARY}" ;;
+        esac
         exit 1

@@ -43,6 +43,19 @@ Every run is recorded. The SBOM is uploaded *before* any quality gate fails the 
           profiles: ntia-2021
 ```
 
+**Fail the build when SBOMBox's policies fail**
+
+Set policies and gates in SBOMBox (minimum score, banned licenses, known exploited vulnerabilities, compliance profiles), then let the action wait for the verdict on each upload:
+
+```yaml
+      - uses: sbombox-hq/action@v1
+        with:
+          project: <project-uuid>
+          fail-on-gate: true
+```
+
+The SBOM is uploaded and the job summary written first, so a failed build still leaves a record. The job fails when a policy or gate fails, when SBOMBox rejects the SBOM, or when there is no verdict within `gate-timeout` seconds.
+
 **Scan a container image instead of the source tree**
 
 ```yaml
@@ -90,8 +103,11 @@ The action uses the SBOM that BuildKit attached to the image (`docker buildx bui
 | `platform` | `linux/amd64` | Platform of a multi-platform `image`, e.g. `linux/arm64`. |
 | `format` | `cyclonedx` | SBOM format: `cyclonedx` or `spdx`. |
 | `fail-under` | `0` | Fail the job if the quality score (0-10) is below this. `0` turns the gate off. |
+| `fail-on-gate` | `false` | Wait for SBOMBox to check the uploaded SBOM against the project's policies and gates, and fail the job unless it passes. When the upload is skipped (for example, pull requests from forks) there is nothing to check. Needs SBOMBox CLI 0.1.3 or newer. |
+| `gate-timeout` | `300` | Seconds to wait for the verdict when `fail-on-gate` is `true`. |
 | `profiles` | | Compliance profiles to check, comma-separated, e.g. `ntia-2021`. Results appear in the job summary. |
 | `upload` | `auto` | `auto` uploads when the job can authenticate and skips with a notice otherwise (for example, pull requests from forks). `true` always uploads and fails without credentials. `false` never uploads. |
+| `sign` | `false` | Opt in to signing. `auto` signs the SBOM keylessly with Sigstore when the job has an OIDC identity and the SBOM is uploaded. `true` always signs and fails without an identity. See [Security](#security) for what signing makes public. |
 | `token` | | SBOMBox API token. Leave empty to sign in keylessly with the job's OIDC identity. |
 | `output` | `sbom.json` | Where to write the SBOM. |
 | `artifact-name` | `sbom` | Workflow artifact holding the SBOM and score. Set one per matrix job. Empty skips the artifact. |
@@ -113,8 +129,12 @@ The full descriptions are in [action.yml](action.yml).
 | `grade` | Letter grade for the score. |
 | `uploaded` | `true` when the SBOM was uploaded. |
 | `sbom-id` | ID of the uploaded SBOM in SBOMBox. |
-| `provenance-level` | `P2` when uploaded keylessly (identity verified by SBOMBox), `P1` with a token, `P0` otherwise. |
+| `provenance-level` | `P3` when signed and the signer matches the project's CI trust rules, `P2` when uploaded keylessly (identity verified by SBOMBox), `P1` with a token, `P0` otherwise. |
+| `signed` | `true` when the SBOM was signed with Sigstore. |
+| `bundle-path` | Path of the Sigstore bundle, when signed. |
 | `policy-status` | `pass` or `fail`: the result of the `fail-under` gate. |
+| `gate-status` | SBOMBox's verdict when `fail-on-gate` is `true`: `pass`, `fail`, `error` (the SBOM was rejected) or `pending` (no verdict in time). Empty otherwise. |
+| `gate-summary` | One-line explanation of `gate-status`. |
 
 ## Other CI systems
 
@@ -147,14 +167,16 @@ See the [CI docs](https://sbombox.com/docs/github-action) for the full setup.
 Releases follow [semantic versioning](https://semver.org). Each release gets an immutable tag (`v1.2.0`), and the major tag (`v1`) moves to the newest release in that line. Breaking changes only ship in a new major version.
 
 - `@v1` gets fixes and new features automatically.
-- `@v1.2.0` stays on one release.
+- `@v1.1.0` stays on one release.
 - `@<full-commit-sha>` is the strictest option, and what most supply-chain policies require. Dependabot and Renovate can keep a SHA pin up to date.
 
 Release notes are in [CHANGELOG.md](CHANGELOG.md).
 
 ## Security
 
-The action never sends your source code anywhere. It needs `id-token: write` only to prove the job's identity to SBOMBox. It never asks for a write-scoped `GITHUB_TOKEN`.
+The action never sends your source code anywhere. It needs `id-token: write` to prove the job's identity to SBOMBox and, if you turn signing on, to sign the SBOM with Sigstore.
+
+Signing is off by default. When you set `sign` to `auto` or `true`, Sigstore records the workflow's identity (repository, workflow file, ref and commit) in its public transparency log. The SBOM itself is not published there. Leave signing off if the repository name should stay private. It never asks for a write-scoped `GITHUB_TOKEN`.
 
 To report a vulnerability, see [SECURITY.md](SECURITY.md). Please don't open a public issue.
 

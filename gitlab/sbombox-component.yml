@@ -1,59 +1,393 @@
-# SBOMBox for GitLab CI: generate, score and upload an SBOM. Keyless - the job
+# SBOMBox for GitLab CI: generate, score and upload an SBOM. Keyless: the job
 # proves its identity with a GitLab-issued OIDC token, so there is no secret
 # to create or rotate. One-time setup, from your checkout:
 #
 #   sbombox login && sbombox init      # picks the project and trusts this repo
 #
-# Then in .gitlab-ci.yml:
+# Then in .gitlab-ci.yml, pinned to a release tag:
 #
 #   include:
-#     - remote: 'https://raw.githubusercontent.com/sbombox-hq/action/v1/gitlab/sbombox-component.yml'
-#   variables:
-#     SBOMBOX_PROJECT: "<project-uuid>"
+#     - remote: 'https://raw.githubusercontent.com/SBOMBox-HQ/action/v1.1.0/gitlab/sbombox-component.yml'
+#       inputs:
+#         project: "<project-uuid>"
 #
-# Optional variables: SBOMBOX_FAIL_UNDER (minimum score 0-10, default off),
-# SBOMBOX_FORMAT (cyclonedx|spdx), SBOMBOX_PATH (directory to scan),
-# SBOMBOX_UPLOAD (auto|true|false), SBOMBOX_VERSION (CLI version), and the
-# installer's SBOMBOX_GENERATORS / SBOMBOX_SYFT_VERSION. SBOMBOX_GENERATOR
-# forces which generator runs (e.g. npm-sbom, or cyclonedx-npm,syft); by
-# default npm 9.5+, pnpm 11.1+ and uv 0.9.11+ make the SBOM themselves when
-# the project has their lockfile.
-# Prefer a stored token? Set SBOMBOX_TOKEN as a masked variable instead.
-
+# The same file works as a CI/CD Catalog component (spec: inputs below).
+#
+# Every input is optional except project. An input left empty falls back to
+# the matching SBOMBOX_* CI/CD variable, so pipelines written for v1.0
+# (include without inputs, plus variables: SBOMBOX_PROJECT and so on) keep
+# working unchanged.
+#
+# What runs: a digest-pinned image, and the installer and CLI lock files of
+# this exact release, each checked against a SHA-256 written into this file
+# when it was published. The CLI and every package it installs are checked
+# against their own SHA-256 (cli.lock.txt), and so are uv and syft.
+#
+# Results for later jobs (artifacts:reports:dotenv): SBOMBOX_SCORE,
+# SBOMBOX_GRADE, SBOMBOX_POLICY_STATUS, SBOMBOX_UPLOADED, SBOMBOX_SBOM_ID,
+# SBOMBOX_PROVENANCE_LEVEL, SBOMBOX_GATE_STATUS and SBOMBOX_GATE_SUMMARY.
+# Files kept with the job: sbom.json, its Sigstore bundle when signed, and
+# sbombox-score.json.
+#
+# Prefer a stored token? Set SBOMBOX_TOKEN as a masked variable.
+spec:
+  inputs:
+    project:
+      description: "SBOMBox project UUID (or org/project slug). Not a secret. Default: the SBOMBOX_PROJECT variable."
+      default: ""
+    path:
+      description: "Directory to scan. Ignored when image is set. Default: . (or SBOMBOX_PATH)."
+      default: ""
+    image:
+      description: "Container image to scan instead of a directory, e.g. registry.example.com/acme/api:1.4.0 (or SBOMBOX_IMAGE)."
+      default: ""
+    platform:
+      description: "With image: platform of a multi-platform image, e.g. linux/arm64. Default linux/amd64 (or SBOMBOX_PLATFORM)."
+      default: ""
+    format:
+      description: "SBOM format: cyclonedx (default) or spdx (or SBOMBOX_FORMAT)."
+      default: ""
+    generator:
+      description: >-
+        Force which generator runs, comma-separated in order of preference, e.g. npm-sbom or
+        cyclonedx-npm,syft. Default: SBOMBox chooses (or SBOMBOX_GENERATOR).
+      default: ""
+    generators:
+      description: "Generators to install: syft, cyclonedx-py, cyclonedx-npm, cdxgen, auto, all or none. Default: auto (or SBOMBOX_GENERATORS)."
+      default: ""
+    profiles:
+      description: "Compliance profiles to check, comma-separated, e.g. ntia-2021 (or SBOMBOX_PROFILES)."
+      default: ""
+    fail-under:
+      description: "Fail the job if the quality score (0-10) is below this. Default 0, off (or SBOMBOX_FAIL_UNDER)."
+      default: ""
+    fail-on-gate:
+      description: >-
+        true: wait for SBOMBox to check the uploaded SBOM against the project's policies and gates
+        and fail the job unless it passes. Without credentials (a merge request pipeline running in
+        a fork, with no SBOMBOX_TOKEN) SBOMBOX_GATE_STATUS is skipped, a warning is printed and the
+        job is not failed. Once credentials exist, any failure to upload or to read the verdict sets
+        SBOMBOX_GATE_STATUS to error and fails the job, even with upload auto. Default false (or
+        SBOMBOX_FAIL_ON_GATE).
+      default: ""
+    gate-timeout:
+      description: "Seconds to wait for the verdict with fail-on-gate. Default 300 (or SBOMBOX_WAIT_TIMEOUT)."
+      default: ""
+    upload:
+      description: >-
+        auto (default): upload when possible. If there are no credentials, or the upload is refused
+        or fails (plan limit, CI identity not trusted, server error, signing not on the plan), print
+        a warning and keep the job green, unless fail-on-gate is true (then the job fails). true:
+        fail the job if the upload fails. false: never upload. (Or SBOMBOX_UPLOAD.)
+      default: ""
+    sign:
+      description: >-
+        false (default), auto or true: sign the SBOM keylessly with Sigstore so the upload is P3.
+        Off by default because signing records the project path, ref and commit in Sigstore's public
+        transparency log. (Or SBOMBOX_SIGN.)
+      default: ""
+    version:
+      description: >-
+        CLI version. Empty (default): the version pinned in this release, hash-checked. latest: a CLI
+        already in the job image, else the current version published by SBOMBox. Or an exact version,
+        e.g. 0.2.0. (Or SBOMBOX_VERSION.)
+      default: ""
+    syft-version:
+      description: "syft version to install. Default: the tested version, hash-checked (or SBOMBOX_SYFT_VERSION)."
+      default: ""
+    api-url:
+      description: "SBOMBox API URL, for self-hosted deployments. Default https://api.sbombox.com (or SBOMBOX_API_URL)."
+      default: ""
+    installer-url:
+      description: >-
+        Where to download install.sh, e.g. an internal mirror of this release's files;
+        cli.lock.txt and cli-sigstore.lock.txt are read from the same directory. Each file must
+        still match the SHA-256 written into this component. Default: this release on GitHub.
+      default: ""
+    job-image:
+      description: "Image the job runs in. Needs sh, tar, gzip, sha256sum and python3. Pinned by digest."
+      default: "python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14"
+    stage:
+      description: "Pipeline stage of the job."
+      default: "test"
+---
 sbombox:
-  stage: test
-  image: python:3.12-slim
+  stage: $[[ inputs.stage ]]
+  image: $[[ inputs.job-image ]]
   variables:
-    SBOMBOX_FORMAT: "cyclonedx"
-    SBOMBOX_PATH: "."
-    SBOMBOX_FAIL_UNDER: "0"
-    SBOMBOX_UPLOAD: "auto"
+    # Inputs reach the script only as variables, never as text inside
+    # `script:`, so a crafted value cannot inject shell commands. expand:
+    # false keeps a value like "$CI_JOB_TOKEN" from being expanded.
+    SBX_IN_PROJECT: { value: "$[[ inputs.project ]]", expand: false }
+    SBX_IN_PATH: { value: "$[[ inputs.path ]]", expand: false }
+    SBX_IN_IMAGE: { value: "$[[ inputs.image ]]", expand: false }
+    SBX_IN_PLATFORM: { value: "$[[ inputs.platform ]]", expand: false }
+    SBX_IN_FORMAT: { value: "$[[ inputs.format ]]", expand: false }
+    SBX_IN_GENERATOR: { value: "$[[ inputs.generator ]]", expand: false }
+    SBX_IN_GENERATORS: { value: "$[[ inputs.generators ]]", expand: false }
+    SBX_IN_PROFILES: { value: "$[[ inputs.profiles ]]", expand: false }
+    SBX_IN_FAIL_UNDER: { value: "$[[ inputs.fail-under ]]", expand: false }
+    SBX_IN_FAIL_ON_GATE: { value: "$[[ inputs.fail-on-gate ]]", expand: false }
+    SBX_IN_GATE_TIMEOUT: { value: "$[[ inputs.gate-timeout ]]", expand: false }
+    SBX_IN_UPLOAD: { value: "$[[ inputs.upload ]]", expand: false }
+    SBX_IN_SIGN: { value: "$[[ inputs.sign ]]", expand: false }
+    SBX_IN_VERSION: { value: "$[[ inputs.version ]]", expand: false }
+    SBX_IN_SYFT_VERSION: { value: "$[[ inputs.syft-version ]]", expand: false }
+    SBX_IN_API_URL: { value: "$[[ inputs.api-url ]]", expand: false }
+    SBX_IN_INSTALLER_URL: { value: "$[[ inputs.installer-url ]]", expand: false }
+    # Written by the release workflow when this file is published.
+    SBX_RELEASE_REF: "v1.1.0"
+    SBX_INSTALLER_SHA256: "a624a3b226ce25168c1ee9bbae868294ca007ffcce800f2d0fcb9ec65850f1ea"
+    SBX_LOCK_SHA256: "cf0ca8893433cc4b32271d2f93efbabcd7cc72e5f431d6678979797720fff613"
+    SBX_LOCK_SIGSTORE_SHA256: "d53eaffdd0569bb4e0c00f8fb8cd4d23f20b7968413aafbfcaaa0cd8a1510169"
   id_tokens:
     # The CLI reads SBOMBOX_ID_TOKEN and exchanges it for a 15-minute,
     # single-project upload token. The audience must match the API's.
     SBOMBOX_ID_TOKEN:
       aud: "sbombox-api"
+    # Keyless Sigstore signing (Fulcio requires this audience).
+    SIGSTORE_ID_TOKEN:
+      aud: "sigstore"
   before_script:
-    - apt-get update -qq && apt-get install -y -qq curl >/dev/null
-    # One installer: the CLI plus a pinned, checksum-verified syft.
-    - curl -fsSL https://sbombox.com/install.sh | SBOMBOX_NO_MODIFY_PATH=1 sh
-    - export PATH="$HOME/.local/bin:$PATH"
-  script:
-    - sbombox generate --dir "$SBOMBOX_PATH" --format "$SBOMBOX_FORMAT" --output sbom.json
-    - sbombox score sbom.json --format detailed
-    # Upload before enforcing the gate, so failing runs are recorded too.
+    # Settings: the input, else the SBOMBOX_* variable, else the default.
     - |
-      if [ "$SBOMBOX_UPLOAD" = "false" ]; then
-        echo "Upload disabled."
-      elif [ -z "${SBOMBOX_TOKEN:-}" ] && [ -z "${SBOMBOX_ID_TOKEN:-}" ]; then
-        [ "$SBOMBOX_UPLOAD" = "true" ] && { echo "No credentials for upload."; exit 5; }
-        echo "No credentials (e.g. fork pipeline): skipping upload."
+      project="${SBX_IN_PROJECT:-${SBOMBOX_PROJECT:-}}"
+      scan_path="${SBX_IN_PATH:-${SBOMBOX_PATH:-.}}"
+      scan_image="${SBX_IN_IMAGE:-${SBOMBOX_IMAGE:-}}"
+      platform="${SBX_IN_PLATFORM:-${SBOMBOX_PLATFORM:-}}"
+      format="${SBX_IN_FORMAT:-${SBOMBOX_FORMAT:-cyclonedx}}"
+      generator="${SBX_IN_GENERATOR:-${SBOMBOX_GENERATOR:-}}"
+      generators="${SBX_IN_GENERATORS:-${SBOMBOX_GENERATORS:-}}"
+      profiles="${SBX_IN_PROFILES:-${SBOMBOX_PROFILES:-}}"
+      fail_under="${SBX_IN_FAIL_UNDER:-${SBOMBOX_FAIL_UNDER:-0}}"
+      fail_on_gate="${SBX_IN_FAIL_ON_GATE:-${SBOMBOX_FAIL_ON_GATE:-false}}"
+      gate_timeout="${SBX_IN_GATE_TIMEOUT:-${SBOMBOX_WAIT_TIMEOUT:-300}}"
+      upload="${SBX_IN_UPLOAD:-${SBOMBOX_UPLOAD:-auto}}"
+      sign="${SBX_IN_SIGN:-${SBOMBOX_SIGN:-false}}"
+      cli_version="${SBX_IN_VERSION:-${SBOMBOX_VERSION:-}}"
+      syft_version="${SBX_IN_SYFT_VERSION:-${SBOMBOX_SYFT_VERSION:-}}"
+      SBOMBOX_API_URL="${SBX_IN_API_URL:-${SBOMBOX_API_URL:-https://api.sbombox.com}}"
+      export SBOMBOX_API_URL
+      sbx_invalid() { echo "ERROR: $1 must be one of: $2 (got '$3')." >&2; exit 2; }
+      case "$format" in cyclonedx | spdx) ;; *) sbx_invalid format "cyclonedx, spdx" "$format" ;; esac
+      case "$upload" in auto | true | false) ;; *) sbx_invalid upload "auto, true, false" "$upload" ;; esac
+      case "$sign" in auto | true | false) ;; *) sbx_invalid sign "false, auto, true" "$sign" ;; esac
+      case "$fail_on_gate" in true | false) ;; *) sbx_invalid fail-on-gate "true, false" "$fail_on_gate" ;; esac
+      : > sbombox.env
+    # Install: this release's installer and CLI lock file, hash-checked.
+    - |
+      sbx_tmp="$(mktemp -d)"
+      sbx_fetch() { # sbx_fetch URL FILE
+        if command -v curl >/dev/null 2>&1; then curl -fsSL --retry 3 -o "$2" "$1"
+        elif command -v wget >/dev/null 2>&1; then wget -q -O "$2" "$1"
+        else python3 -c 'import sys, urllib.request
+      with urllib.request.urlopen(sys.argv[1], timeout=60) as r, open(sys.argv[2], "wb") as f:
+          f.write(r.read())' "$1" "$2"
+        fi
+      }
+      sbx_check() { # sbx_check FILE EXPECTED_SHA256
+        actual="$(sha256sum "$1" | cut -d' ' -f1)"
+        [ "$actual" = "$2" ] || { echo "ERROR: $(basename "$1") does not match its pinned SHA-256; not running it." >&2; exit 1; }
+      }
+      case "$SBX_RELEASE_REF" in
+        __*)
+          # An unpublished copy (e.g. read from the SBOMBox monorepo): no pins.
+          echo "WARNING: this component file was not published by a release; installing from sbombox.com without hash pins."
+          installer_url="${SBX_IN_INSTALLER_URL:-https://sbombox.com/install.sh}"
+          pinned=false ;;
+        *)
+          installer_url="${SBX_IN_INSTALLER_URL:-https://raw.githubusercontent.com/SBOMBox-HQ/action/$SBX_RELEASE_REF/install.sh}"
+          pinned=true ;;
+      esac
+      sbx_fetch "$installer_url" "$sbx_tmp/install.sh"
+      [ "$pinned" = false ] || sbx_check "$sbx_tmp/install.sh" "$SBX_INSTALLER_SHA256"
+      unset SBOMBOX_VERSION SBOMBOX_EXTRAS SBOMBOX_CLI_LOCK
+      if [ -z "$cli_version" ] && [ "$pinned" = true ]; then
+        lock="cli.lock.txt"; lock_sha="$SBX_LOCK_SHA256"
+        if [ "$sign" != "false" ]; then lock="cli-sigstore.lock.txt"; lock_sha="$SBX_LOCK_SIGSTORE_SHA256"; fi
+        sbx_fetch "${installer_url%/*}/$lock" "$sbx_tmp/$lock"
+        sbx_check "$sbx_tmp/$lock" "$lock_sha"
+        export SBOMBOX_CLI_LOCK="$sbx_tmp/$lock"
       else
-        sbombox push sbom.json --project "$SBOMBOX_PROJECT"
+        [ "$cli_version" = "latest" ] || [ -z "$cli_version" ] || export SBOMBOX_VERSION="$cli_version"
+        [ "$sign" = "false" ] || export SBOMBOX_EXTRAS=sigstore
+        # latest: a CLI already in the image is reused.
+        if [ "$cli_version" = "latest" ] && command -v sbombox >/dev/null 2>&1; then export SBOMBOX_SKIP_CLI=1; fi
       fi
-    - sbombox score sbom.json --fail-under "$SBOMBOX_FAIL_UNDER"
+      if [ -n "$syft_version" ]; then export SBOMBOX_SYFT_VERSION="$syft_version"; else unset SBOMBOX_SYFT_VERSION; fi
+      if [ -n "$generators" ]; then export SBOMBOX_GENERATORS="$generators"; else unset SBOMBOX_GENERATORS; fi
+      SBOMBOX_NO_MODIFY_PATH=1 sh "$sbx_tmp/install.sh"
+      export PATH="$HOME/.local/bin:$PATH"
+      # Python for reading JSON: the image's, else the CLI's own.
+      py="$(command -v python3 || true)"
+      [ -n "$py" ] || py="$(dirname "$(readlink -f "$(command -v sbombox)")")/python"
+  script:
+    - |
+      if [ -n "$generator" ]; then export SBOMBOX_GENERATOR="$generator"; else unset SBOMBOX_GENERATOR; fi
+      if [ -n "$scan_image" ]; then
+        set -- --image "$scan_image"
+        [ -z "$platform" ] || set -- "$@" --platform "$platform"
+      else
+        set -- --dir "$scan_path"
+      fi
+      sbombox generate "$@" --format "$format" --output sbom.json
+    # Score: printed in the log, kept as sbombox-score.json, enforced at the end.
+    - |
+      sbombox score sbom.json --format detailed
+      sbombox score sbom.json --format json > sbombox-score.json
+      "$py" - sbombox-score.json "$fail_under" >> sbombox.env <<'PY'
+      import json, sys
+      result = json.load(open(sys.argv[1]))
+      total, threshold = float(result["total"]), float(sys.argv[2] or 0)
+      grade = result["grade"]["value"] if isinstance(result["grade"], dict) else result["grade"]
+      print(f"SBOMBOX_SCORE={total:.1f}")
+      print(f"SBOMBOX_GRADE={grade}")
+      print(f"SBOMBOX_POLICY_STATUS={'fail' if threshold > 0 and total < threshold else 'pass'}")
+      PY
+    - |
+      for profile in $(printf '%s' "$profiles" | tr ',' ' '); do
+        if sbombox compliance sbom.json --profile "$profile" --format json > "$sbx_tmp/c.json"; then
+          "$py" - "$sbx_tmp/c.json" "$profile" <<'PY' || echo "Compliance $profile: could not be read"
+      import json, sys
+      r = json.load(open(sys.argv[1]))
+      print(f"Compliance {sys.argv[2]}: {r['status'].replace('_', ' ')} ({r['overall']:.1f}/10)")
+      PY
+        else
+          echo "WARNING: compliance $profile could not be checked."
+        fi
+      done
+    - |
+      if [ "$sign" = "false" ] || { [ "$sign" = "auto" ] && [ "$upload" = "false" ]; }; then
+        echo "Signing skipped."
+      elif [ -z "${SIGSTORE_ID_TOKEN:-}" ]; then
+        [ "$sign" = "true" ] && { echo "ERROR: no OIDC identity to sign with." >&2; exit 5; }
+        echo "No OIDC identity (e.g. fork pipeline): skipping signing."
+      elif ! sbombox sign sbom.json; then
+        # auto is best effort: a Sigstore or OIDC outage must not cost the upload.
+        # Remove any partial bundle, or push would send it and be refused.
+        rm -f sbom.json.sigstore.json
+        [ "$sign" = "true" ] && { echo "ERROR: signing failed (sign is true)." >&2; exit 5; }
+        echo "WARNING: signing failed; uploading unsigned (sign is auto)."
+      fi
+    # Upload before enforcing any gate, so failing runs are recorded too.
+    - |
+      uploaded=false; gate_status=""; gate_summary=""
+      one_line() { printf '%s' "$1" | tr '\r\n' '  ' | sed 's/\x1b\[[0-9;]*m//g'; }
+      # No credentials (or upload false): nothing for SBOMBox to check, so
+      # with fail-on-gate the verdict is "skipped" and the job is not failed.
+      skipped() { # skipped MESSAGE [NOTE|WARNING]
+        if [ "$fail_on_gate" = "true" ]; then
+          gate_status=skipped; gate_summary="$(one_line "$1")"
+          echo "WARNING: $gate_summary fail-on-gate is on, but there is no uploaded SBOM to check, so the job is not failed."
+        else
+          echo "${2:-NOTE}: $(one_line "$1")"
+        fi
+      }
+      if [ "$upload" = "false" ]; then
+        skipped "Upload disabled (upload is false)."
+      elif [ -z "$project" ]; then
+        echo "ERROR: no project: set the project input or the SBOMBOX_PROJECT variable." >&2
+        exit 2
+      elif [ -z "${SBOMBOX_TOKEN:-}" ] && { [ -z "${SBOMBOX_ID_TOKEN:-}" ] || {
+          # A merge request from a fork, running in the fork: its OIDC identity
+          # is the fork's, never trusted by the upstream project. GitLab's
+          # equivalent of a GitHub fork pull request without id-token.
+          [ -n "${CI_MERGE_REQUEST_SOURCE_PROJECT_ID:-}" ] &&
+          [ "${CI_PROJECT_ID:-}" = "$CI_MERGE_REQUEST_SOURCE_PROJECT_ID" ] &&
+          [ "$CI_MERGE_REQUEST_SOURCE_PROJECT_ID" != "${CI_MERGE_REQUEST_PROJECT_ID:-}" ]; }; }; then
+        [ "$upload" = "true" ] && { echo "ERROR: no credentials for upload." >&2; exit 5; }
+        skipped "No credentials (e.g. a merge request pipeline in a fork): upload skipped."
+      else
+        # Credentials exist: from here on, with fail-on-gate, any failure is a
+        # gate error (enforced below), never "skipped". Otherwise a merge
+        # request could make the server reject its SBOM to skip the gate.
+        set -- --json
+        if [ "$fail_on_gate" = "true" ]; then
+          # Plain help: with FORCE_COLOR or similar set, escape codes split
+          # "--fail-on-gate" so grep would never find it.
+          if ! TERM=dumb NO_COLOR=1 COLUMNS=200 SBOMBOX_NO_TELEMETRY=1 sbombox push --help 2>/dev/null > "$sbx_tmp/push-help.txt" || ! grep -q -- '--fail-on-gate' "$sbx_tmp/push-help.txt"; then
+            echo "ERROR: sbombox $(sbombox --version 2>/dev/null | sed 's/^sbombox //') cannot report gate results; set version to a release with 'sbombox push --fail-on-gate'." >&2
+            printf 'SBOMBOX_UPLOADED=false\nSBOMBOX_GATE_STATUS=error\nSBOMBOX_GATE_SUMMARY=CLI cannot report gate results\n' >> sbombox.env
+            exit 2
+          fi
+          set -- "$@" --wait --wait-timeout "$gate_timeout"
+        fi
+        rc=0
+        # Wide COLUMNS: keep the CLI's error message on one line.
+        COLUMNS=1000 SBOMBOX_FAIL_ON_GATE=false sbombox push sbom.json --project "$project" "$@" \
+          > "$sbx_tmp/push.json" 2> "$sbx_tmp/push.err" || rc=$?
+        cat "$sbx_tmp/push.err" >&2
+        # The CLI prints JSON once the SBOM is stored and, with --wait, the
+        # verdict read; a gate failure still prints it. No JSON: the upload,
+        # or reading the verdict, failed.
+        if "$py" - "$sbx_tmp/push.json" > "$sbx_tmp/push.env" <<'PY'
+      import json, sys
+      try:
+          r = json.load(open(sys.argv[1]))
+      except (OSError, ValueError):
+          sys.exit(1)
+      if not isinstance(r, dict) or not r.get("id"):
+          sys.exit(1)
+      def one_line(value):
+          return " ".join(str(value or "").split())
+      gate = r.get("gate") or {}
+      print("SBOMBOX_UPLOADED=true")
+      print(f"SBOMBOX_SBOM_ID={one_line(r.get('id'))}")
+      print(f"SBOMBOX_PROVENANCE_LEVEL={one_line(r.get('provenance_level'))}")
+      print(f"SBOMBOX_GATE_STATUS={one_line(gate.get('status'))}")
+      print(f"SBOMBOX_GATE_SUMMARY={one_line(gate.get('summary'))}")
+      PY
+        then
+          uploaded=true
+          gate_status="$(sed -n 's/^SBOMBOX_GATE_STATUS=//p' "$sbx_tmp/push.env")"
+          gate_summary="$(sed -n 's/^SBOMBOX_GATE_SUMMARY=//p' "$sbx_tmp/push.env")"
+          echo "Uploaded: $(sed -n 's/^SBOMBOX_SBOM_ID=//p' "$sbx_tmp/push.env") (provenance $(sed -n 's/^SBOMBOX_PROVENANCE_LEVEL=//p' "$sbx_tmp/push.env"))"
+        else
+          # The last message line, skipping the CLI's telemetry notice.
+          reason="$(grep -v '^[[:space:]]*$' "$sbx_tmp/push.err" | grep -vi 'telemetry' | tail -n 1 || true)"
+          reason="$(one_line "${reason:-sbombox push exited with code $rc}")"
+          if [ "$fail_on_gate" = "true" ]; then
+            # Fails below, after everything is recorded.
+            gate_status=error; gate_summary="Upload or gate check failed: $reason"
+          elif [ "$upload" = "true" ]; then
+            echo "ERROR: upload failed: $reason" >&2
+            printf 'SBOMBOX_UPLOADED=false\n' >> sbombox.env
+            exit $(( rc == 0 ? 1 : rc ))
+          else
+            # upload auto without fail-on-gate. Plan limits, an untrusted CI
+            # identity, server errors and signing not on the plan must not
+            # break the pipeline.
+            skipped "$reason The SBOM is kept as a job artifact; set upload to true to fail the job instead." WARNING
+          fi
+        fi
+      fi
+      if [ "$uploaded" = "true" ]; then
+        cat "$sbx_tmp/push.env" >> sbombox.env
+      else
+        printf 'SBOMBOX_UPLOADED=false\nSBOMBOX_GATE_STATUS=%s\nSBOMBOX_GATE_SUMMARY=%s\n' "$gate_status" "$gate_summary" >> sbombox.env
+      fi
+    # Enforce last, after everything above is recorded.
+    - |
+      status=0
+      if grep -q '^SBOMBOX_POLICY_STATUS=fail$' sbombox.env; then
+        echo "ERROR: SBOM score $(sed -n 's/^SBOMBOX_SCORE=//p' sbombox.env) is below the minimum $fail_under." >&2
+        status=1
+      fi
+      if [ "$fail_on_gate" = "true" ] && [ "$gate_status" != "pass" ] && { [ "$uploaded" = "true" ] || [ "$gate_status" = "error" ]; }; then
+        case "$gate_status" in
+          pending) echo "ERROR: SBOMBox gave no verdict within $gate_timeout seconds. Raise gate-timeout or check the SBOM in SBOMBox." >&2 ;;
+          error) echo "ERROR: SBOMBox gate error: $gate_summary" >&2 ;;
+          *) echo "ERROR: SBOMBox gate failed: $gate_summary" >&2 ;;
+        esac
+        status=1
+      fi
+      exit "$status"
   artifacts:
     when: always
     paths:
       - sbom.json
+      - sbom.json.sigstore.json
+      - sbombox-score.json
+    reports:
+      dotenv: sbombox.env
     expire_in: 90 days

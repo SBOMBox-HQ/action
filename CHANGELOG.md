@@ -2,6 +2,52 @@
 
 Notable changes to the SBOMBox GitHub Action, the pre-commit hook and the GitLab CI component. Releases follow [semantic versioning](https://semver.org), and the major tag (`v1`) always points at the newest `v1.x.y`.
 
+## v1.1.0
+
+### Nothing fetched from sbombox.com at run time
+
+- The installer ships with the action. Each release pins a CLI version (0.1.4 in this release), and every package it installs is checked against its SHA-256 (`cli.lock.txt`). uv and syft are checked against SHA-256 values written in the installer, and npm installs run with `--ignore-scripts`.
+- `version` now defaults to that pinned, hash-checked CLI. `latest` keeps the old behaviour: SBOMBox's current version, or a CLI already on the runner.
+- `installer-url` now defaults to empty, which runs the installer shipped with the action. Set it only to use a mirror.
+- Each use of the action installs into its own directory under `RUNNER_TEMP`. Nothing goes in `~/.local/bin`, and a second use in the same job is not shadowed by the first.
+
+### More complete SBOMs (CLI 0.1.4)
+
+- The pinned CLI fills in versions, SHA-256 hashes, licences, suppliers and the dependency graph from your lockfiles, for Python, JavaScript, Go, Rust, Java and Gradle, .NET, Ruby, PHP, Swift, Dart, CocoaPods, Elixir and Conan projects. Swift, Dart, CocoaPods, Elixir, Conan and Haskell projects are now detected.
+- It then asks deps.dev and each ecosystem's registry (PyPI, npm, crates.io, RubyGems, NuGet, Maven Central and others) for what is still missing. Only package names and versions are sent, and if a registry cannot be reached the SBOM is still written. On a runner that can only reach allow-listed hosts, allow those registries, or set `SBOMBOX_NO_ENRICH: "1"` in the step's `env` to use local files only.
+
+### Signing, opt-in
+
+- New `sign` input (`false`, `auto` or `true`). It is off by default. With `auto`, the action signs the SBOM keylessly with [Sigstore](https://www.sigstore.dev) when the job has an OIDC identity and the SBOM is uploaded. SBOMBox then records the upload as `P3` (signed) when the signer matches the project's CI trust rules. `true` always signs and fails without an identity.
+- Signing is off by default because it records the workflow's identity (repository, workflow file, ref and commit) in Sigstore's public transparency log. The SBOM itself is not published there.
+- Signing needs SBOMBox CLI 0.1.3 or newer, which is the pinned default. With an older CLI (`version: latest` or an exact older version), `auto` skips signing with a notice and `true` fails the job.
+- `auto` is best effort: if signing fails (for example Sigstore or the OIDC endpoint is unreachable), the action prints a warning and uploads the SBOM unsigned. `true` fails the job instead.
+- New outputs `signed` and `bundle-path`. `provenance-level` can now be `P3`.
+- The Sigstore bundle (`<output>.sigstore.json`) is kept in the workflow artifact next to the SBOM.
+
+### Fail on SBOMBox's verdict, opt-in
+
+- New `fail-on-gate` input (default `false`). With `true`, the action waits up to `gate-timeout` seconds (default 300) for SBOMBox to check the uploaded SBOM against the project's policies and gates, writes the verdict to the job summary, and fails the job unless it passes. New outputs `gate-status` and `gate-summary`.
+- Without credentials (pull requests from forks), there is nothing to check: `gate-status` is `skipped`, a warning is printed and the job passes.
+- Once credentials exist, any failure to upload or to read the verdict sets `gate-status` to `error` and fails the job, even with `upload: auto`, so a rejected SBOM cannot skip the gate.
+- Needs SBOMBox CLI 0.1.3 or newer. With an older CLI the job fails with a message rather than skipping the check.
+
+### Uploads
+
+- `upload: auto` turns an upload that is refused or fails into a warning and keeps the job green, unless `fail-on-gate` is on. This covers plan limits, an untrusted CI identity, server errors and signing that is not on the plan.
+
+### GitLab CI component
+
+- It now declares `spec: inputs`. Pipelines that set `SBOMBOX_*` variables still work.
+- New inputs: `generator`, `generators`, `profiles`, `image` and `job-image`.
+- Signing and the gate work as in the action: `SBOMBOX_SIGN` (off by default, the bundle kept as a job artifact), `SBOMBOX_FAIL_ON_GATE` and `SBOMBOX_WAIT_TIMEOUT`. A merge request pipeline running in a fork counts as having no credentials.
+- The job image is pinned by digest, and the installer and lock files come from this release's tag, each checked against its SHA-256.
+- Results are written to `artifacts:reports:dotenv`, and `sbombox-score.json` is kept as an artifact.
+
+### Other
+
+- `actions/upload-artifact` updated to v7.0.2.
+
 ## v1.0.0
 
 First public release.
