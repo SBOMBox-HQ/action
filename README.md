@@ -103,19 +103,19 @@ The action uses the SBOM that BuildKit attached to the image (`docker buildx bui
 | `platform` | `linux/amd64` | Platform of a multi-platform `image`, e.g. `linux/arm64`. |
 | `format` | `cyclonedx` | SBOM format: `cyclonedx` or `spdx`. |
 | `fail-under` | `0` | Fail the job if the quality score (0-10) is below this. `0` turns the gate off. |
-| `fail-on-gate` | `false` | Wait for SBOMBox to check the uploaded SBOM against the project's policies and gates, and fail the job unless it passes. When the upload is skipped (for example, pull requests from forks) there is nothing to check. Needs SBOMBox CLI 0.1.3 or newer. |
+| `fail-on-gate` | `false` | Wait for SBOMBox to check the uploaded SBOM against the project's policies and gates, and fail the job unless it passes. When the upload is skipped (for example, pull requests from forks) there is nothing to check: `gate-status` is `skipped`, a warning is printed and the job passes. Needs SBOMBox CLI 0.1.3 or newer. |
 | `gate-timeout` | `300` | Seconds to wait for the verdict when `fail-on-gate` is `true`. |
 | `profiles` | | Compliance profiles to check, comma-separated, e.g. `ntia-2021`. Results appear in the job summary. |
-| `upload` | `auto` | `auto` uploads when the job can authenticate and skips with a notice otherwise (for example, pull requests from forks). `true` always uploads and fails without credentials. `false` never uploads. |
-| `sign` | `false` | Opt in to signing. `auto` signs the SBOM keylessly with Sigstore when the job has an OIDC identity and the SBOM is uploaded. `true` always signs and fails without an identity. See [Security](#security) for what signing makes public. |
+| `upload` | `auto` | `auto` uploads when the job can authenticate and skips with a notice otherwise (for example, pull requests from forks). If the upload is refused or fails (a plan limit, an untrusted CI identity, a server error), `auto` prints a warning and keeps the job green, unless `fail-on-gate` is `true`. `true` always uploads and fails the job if the upload fails. `false` never uploads. |
+| `sign` | `false` | Opt in to signing. `auto` signs the SBOM keylessly with Sigstore when the job has an OIDC identity and the SBOM is uploaded; if signing fails, it warns and uploads the SBOM unsigned. `true` always signs and fails without an identity. See [Security](#security) for what signing makes public. |
 | `token` | | SBOMBox API token. Leave empty to sign in keylessly with the job's OIDC identity. |
 | `output` | `sbom.json` | Where to write the SBOM. |
 | `artifact-name` | `sbom` | Workflow artifact holding the SBOM and score. Set one per matrix job. Empty skips the artifact. |
-| `version` | `latest` | Pin the SBOMBox CLI version, e.g. `0.2.0`. |
+| `version` | *pinned* | Empty uses the CLI version pinned in this release (0.1.4 in v1.1.0), with every package checked against its SHA-256. `latest` uses SBOMBox's current version, or a CLI already on the runner. An exact version, e.g. `0.1.3`, is installed from PyPI without the hash check. |
 | `generators` | *auto* | SBOM generators to install: `syft`, `cyclonedx-py`, `cyclonedx-npm`, `cdxgen`, `auto`, `all` or `none`. Add `cdxgen` for Java and Gradle projects. |
 | `generator` | | Force which generator runs, in order of preference, e.g. `npm-sbom` or `cyclonedx-npm,syft`. |
 | `syft-version` | `v1.57.1` | syft version to install. |
-| `installer-url` | `https://sbombox.com/install.sh` | Installer to run. Point at an internal mirror if runners can't reach sbombox.com. |
+| `installer-url` | | Empty runs the installer that ships with the action. Set a URL only to run an installer from an internal mirror. |
 | `api-url` | `https://api.sbombox.com` | SBOMBox API URL, for self-hosted deployments. |
 
 The full descriptions are in [action.yml](action.yml).
@@ -133,7 +133,7 @@ The full descriptions are in [action.yml](action.yml).
 | `signed` | `true` when the SBOM was signed with Sigstore. |
 | `bundle-path` | Path of the Sigstore bundle, when signed. |
 | `policy-status` | `pass` or `fail`: the result of the `fail-under` gate. |
-| `gate-status` | SBOMBox's verdict when `fail-on-gate` is `true`: `pass`, `fail`, `error` (the SBOM was rejected) or `pending` (no verdict in time). Empty otherwise. |
+| `gate-status` | SBOMBox's verdict when `fail-on-gate` is `true`: `pass`, `fail`, `error` (the upload or the check failed, or the SBOM was rejected), `pending` (no verdict in time) or `skipped` (no credentials, for example pull requests from forks). Empty otherwise. |
 | `gate-summary` | One-line explanation of `gate-status`. |
 
 ## Other CI systems
@@ -177,6 +177,16 @@ Release notes are in [CHANGELOG.md](CHANGELOG.md).
 The action never sends your source code anywhere. It needs `id-token: write` to prove the job's identity to SBOMBox and, if you turn signing on, to sign the SBOM with Sigstore.
 
 Signing is off by default. When you set `sign` to `auto` or `true`, Sigstore records the workflow's identity (repository, workflow file, ref and commit) in its public transparency log. The SBOM itself is not published there. Leave signing off if the repository name should stay private. It never asks for a write-scoped `GITHUB_TOKEN`.
+
+### Network access
+
+The action fetches nothing from sbombox.com to install: the installer ships with it, and each release pins a CLI version. Runners need to reach:
+
+- **PyPI** for the CLI and its dependencies, each checked against a SHA-256 in [`cli.lock.txt`](cli.lock.txt), and for cyclonedx-py.
+- **GitHub** for uv and syft, each checked against a SHA-256 written in the installer.
+- **npm** for cyclonedx-npm and cdxgen, when those generators are installed. Their install scripts don't run.
+- **api.sbombox.com** to upload.
+- **Package registries** (deps.dev, PyPI, npm, crates.io, RubyGems, NuGet, Maven Central and others), which CLI 0.1.4 asks for versions, hashes and licences missing from your lockfiles. Only package names and versions are sent. If a registry can't be reached, the SBOM is still written. To use local files only, set `SBOMBOX_NO_ENRICH: "1"` in the step's `env`.
 
 To report a vulnerability, see [SECURITY.md](SECURITY.md). Please don't open a public issue.
 
