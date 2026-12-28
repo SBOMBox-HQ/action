@@ -99,7 +99,7 @@ fetch() { # fetch URL FILE
     wget -q -O "$2" "$1"
   elif need python3; then
     # Slim container images (e.g. python:3.12-slim) have neither curl nor wget.
-    python3 -c 'import sys, urllib.request
+    python3 -I -c 'import sys, urllib.request
 with urllib.request.urlopen(sys.argv[1], timeout=60) as r, open(sys.argv[2], "wb") as f:
     f.write(r.read())' "$1" "$2"
   else

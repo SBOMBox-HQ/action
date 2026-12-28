@@ -7,7 +7,7 @@
 # Then in .gitlab-ci.yml, pinned to a release tag:
 #
 #   include:
-#     - remote: 'https://raw.githubusercontent.com/SBOMBox-HQ/action/v1.1.0/gitlab/sbombox-component.yml'
+#     - remote: 'https://raw.githubusercontent.com/SBOMBox-HQ/action/v1.2.0/gitlab/sbombox-component.yml'
 #       inputs:
 #         project: "<project-uuid>"
 #
@@ -136,10 +136,10 @@ sbombox:
     SBX_IN_API_URL: { value: "$[[ inputs.api-url ]]", expand: false }
     SBX_IN_INSTALLER_URL: { value: "$[[ inputs.installer-url ]]", expand: false }
     # Written by the release workflow when this file is published.
-    SBX_RELEASE_REF: "v1.1.0"
-    SBX_INSTALLER_SHA256: "a624a3b226ce25168c1ee9bbae868294ca007ffcce800f2d0fcb9ec65850f1ea"
-    SBX_LOCK_SHA256: "cf0ca8893433cc4b32271d2f93efbabcd7cc72e5f431d6678979797720fff613"
-    SBX_LOCK_SIGSTORE_SHA256: "d53eaffdd0569bb4e0c00f8fb8cd4d23f20b7968413aafbfcaaa0cd8a1510169"
+    SBX_RELEASE_REF: "v1.2.0"
+    SBX_INSTALLER_SHA256: "7f66737aec4eb943986c74ae2a1f079d84273750ddaf9375bd256aceb1a6ac68"
+    SBX_LOCK_SHA256: "17fdaacc5ea2db6011a1753a936f73ef25a094f4221e544f290847be34625687"
+    SBX_LOCK_SIGSTORE_SHA256: "692ca92b8ecd1cdcfc8adb799d7038fd09f940dffd083194ef084854808d001d"
   id_tokens:
     # The CLI reads SBOMBOX_ID_TOKEN and exchanges it for a 15-minute,
     # single-project upload token. The audience must match the API's.
@@ -180,7 +180,7 @@ sbombox:
       sbx_fetch() { # sbx_fetch URL FILE
         if command -v curl >/dev/null 2>&1; then curl -fsSL --retry 3 -o "$2" "$1"
         elif command -v wget >/dev/null 2>&1; then wget -q -O "$2" "$1"
-        else python3 -c 'import sys, urllib.request
+        else python3 -I -c 'import sys, urllib.request
       with urllib.request.urlopen(sys.argv[1], timeout=60) as r, open(sys.argv[2], "wb") as f:
           f.write(r.read())' "$1" "$2"
         fi
@@ -235,7 +235,7 @@ sbombox:
     - |
       sbombox score sbom.json --format detailed
       sbombox score sbom.json --format json > sbombox-score.json
-      "$py" - sbombox-score.json "$fail_under" >> sbombox.env <<'PY'
+      "$py" -I - sbombox-score.json "$fail_under" >> sbombox.env <<'PY'
       import json, sys
       result = json.load(open(sys.argv[1]))
       total, threshold = float(result["total"]), float(sys.argv[2] or 0)
@@ -247,7 +247,7 @@ sbombox:
     - |
       for profile in $(printf '%s' "$profiles" | tr ',' ' '); do
         if sbombox compliance sbom.json --profile "$profile" --format json > "$sbx_tmp/c.json"; then
-          "$py" - "$sbx_tmp/c.json" "$profile" <<'PY' || echo "Compliance $profile: could not be read"
+          "$py" -I - "$sbx_tmp/c.json" "$profile" <<'PY' || echo "Compliance $profile: could not be read"
       import json, sys
       r = json.load(open(sys.argv[1]))
       print(f"Compliance {sys.argv[2]}: {r['status'].replace('_', ' ')} ({r['overall']:.1f}/10)")
@@ -320,7 +320,7 @@ sbombox:
         # The CLI prints JSON once the SBOM is stored and, with --wait, the
         # verdict read; a gate failure still prints it. No JSON: the upload,
         # or reading the verdict, failed.
-        if "$py" - "$sbx_tmp/push.json" > "$sbx_tmp/push.env" <<'PY'
+        if "$py" -I - "$sbx_tmp/push.json" > "$sbx_tmp/push.env" <<'PY'
       import json, sys
       try:
           r = json.load(open(sys.argv[1]))

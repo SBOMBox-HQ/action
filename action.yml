@@ -263,7 +263,7 @@ runs:
         FAIL_UNDER: ${{ inputs.fail-under }}
       run: |
         sbombox score "$OUTPUT" --format json > "$RUNNER_TEMP/sbombox-score.json"
-        python3 - "$RUNNER_TEMP/sbombox-score.json" "$FAIL_UNDER" >> "$GITHUB_OUTPUT" <<'PY'
+        python3 -I - "$RUNNER_TEMP/sbombox-score.json" "$FAIL_UNDER" >> "$GITHUB_OUTPUT" <<'PY'
         import json, sys
         result = json.load(open(sys.argv[1]))
         total, threshold = float(result["total"]), float(sys.argv[2] or 0)
@@ -289,7 +289,7 @@ runs:
           if ! sbombox compliance "$OUTPUT" --profile "$profile" --format json > "$RUNNER_TEMP/c.json"; then
             echo "::warning title=SBOMBox compliance::$(tail -n 1 "$RUNNER_TEMP/c.json")"
           fi
-          python3 - "$RUNNER_TEMP/c.json" "$profile" >> "$RUNNER_TEMP/sbombox-compliance.md" <<'PY'
+          python3 -I - "$RUNNER_TEMP/c.json" "$profile" >> "$RUNNER_TEMP/sbombox-compliance.md" <<'PY'
         import json, sys
         try:
             r = json.load(open(sys.argv[1]))
@@ -394,7 +394,7 @@ runs:
         # The CLI prints JSON once the SBOM is stored and, with --wait, the
         # verdict read. A gate failure still prints it (enforced in the last
         # step). No JSON: the upload, or reading the verdict, failed.
-        if python3 - "$RUNNER_TEMP/sbombox-push.json" >> "$GITHUB_OUTPUT" <<'PY'
+        if python3 -I - "$RUNNER_TEMP/sbombox-push.json" >> "$GITHUB_OUTPUT" <<'PY'
         import json, sys
         try:
             r = json.load(open(sys.argv[1]))
