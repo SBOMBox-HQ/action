@@ -2,6 +2,21 @@
 
 Notable changes to the SBOMBox GitHub Action, the pre-commit hook and the GitLab CI component. Releases follow [semantic versioning](https://semver.org), and the major tag (`v1`) always points at the newest `v1.x.y`.
 
+## v1.2.0
+
+### More complete SBOMs (CLI 0.1.5)
+
+- **Projects without a lockfile.** Maven, Gradle and .NET projects are followed through the public registries without running your build. For about 20 other package managers, a version range becomes the newest release it allows. Commit a lockfile to list the versions you build with.
+- **More than 100 more formats**, including C and C++ builds, device builds, Dockerfiles, Kubernetes, Terraform, CI files, WordPress and Drupal.
+- **Private packages** that a lockfile, a package manager setting or `private_packages` in `.sbombox.yml` marks as private are no longer looked up in public registries.
+- The same commit gives the same SBOM, unless a version range has a newer release.
+
+**Before you upgrade:** SBOMs can list more components than before. If you use `fail-under` or `fail-on-gate`, run this release once without them and check the result.
+
+### Installer
+
+- Every Python script that the action and the GitLab component run uses isolated mode (`python3 -I`), so a file in your repository cannot replace a standard module.
+
 ## v1.1.0
 
 ### Nothing fetched from sbombox.com at run time

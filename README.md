@@ -111,7 +111,7 @@ The action uses the SBOM that BuildKit attached to the image (`docker buildx bui
 | `token` | | SBOMBox API token. Leave empty to sign in keylessly with the job's OIDC identity. |
 | `output` | `sbom.json` | Where to write the SBOM. |
 | `artifact-name` | `sbom` | Workflow artifact holding the SBOM and score. Set one per matrix job. Empty skips the artifact. |
-| `version` | *pinned* | Empty uses the CLI version pinned in this release (0.1.4 in v1.1.0), with every package checked against its SHA-256. `latest` uses SBOMBox's current version, or a CLI already on the runner. An exact version, e.g. `0.1.3`, is installed from PyPI without the hash check. |
+| `version` | *pinned* | Empty uses the CLI version pinned in this release (0.1.5 in v1.2.0), with every package checked against its SHA-256. `latest` uses SBOMBox's current version, or a CLI already on the runner. An exact version, e.g. `0.1.3`, is installed from PyPI without the hash check. |
 | `generators` | *auto* | SBOM generators to install: `syft`, `cyclonedx-py`, `cyclonedx-npm`, `cdxgen`, `auto`, `all` or `none`. Add `cdxgen` for Java and Gradle projects. |
 | `generator` | | Force which generator runs, in order of preference, e.g. `npm-sbom` or `cyclonedx-npm,syft`. |
 | `syft-version` | `v1.57.1` | syft version to install. |
@@ -167,7 +167,7 @@ See the [CI docs](https://sbombox.com/docs/github-action) for the full setup.
 Releases follow [semantic versioning](https://semver.org). Each release gets an immutable tag (`v1.2.0`), and the major tag (`v1`) moves to the newest release in that line. Breaking changes only ship in a new major version.
 
 - `@v1` gets fixes and new features automatically.
-- `@v1.1.0` stays on one release.
+- `@v1.2.0` stays on one release.
 - `@<full-commit-sha>` is the strictest option, and what most supply-chain policies require. Dependabot and Renovate can keep a SHA pin up to date.
 
 Release notes are in [CHANGELOG.md](CHANGELOG.md).
@@ -186,7 +186,7 @@ The action fetches nothing from sbombox.com to install: the installer ships with
 - **GitHub** for uv and syft, each checked against a SHA-256 written in the installer.
 - **npm** for cyclonedx-npm and cdxgen, when those generators are installed. Their install scripts don't run.
 - **api.sbombox.com** to upload.
-- **Package registries** (deps.dev, PyPI, npm, crates.io, RubyGems, NuGet, Maven Central and others), which CLI 0.1.4 asks for versions, hashes and licences missing from your lockfiles. Only package names and versions are sent. If a registry can't be reached, the SBOM is still written. To use local files only, set `SBOMBOX_NO_ENRICH: "1"` in the step's `env`.
+- **Package registries** (deps.dev, PyPI, npm, crates.io, RubyGems, NuGet, Maven Central and others), which the CLI asks for versions, hashes and licences missing from your lockfiles. Only package names and versions are sent, and from CLI 0.1.5 those of private packages are left out. The [privacy page](https://sbombox.com/privacy#tools) names every registry. If a registry can't be reached, the SBOM is still written. To use local files only, set `SBOMBOX_NO_ENRICH: "1"` in the step's `env`.
 
 To report a vulnerability, see [SECURITY.md](SECURITY.md). Please don't open a public issue.
 
