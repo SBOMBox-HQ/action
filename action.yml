@@ -108,7 +108,7 @@ inputs:
     description: >-
       SBOM generators to install: syft, cyclonedx-py, cyclonedx-npm, cdxgen, auto, all or none,
       comma-separated. Empty (default) means auto: syft, cyclonedx-py, and cyclonedx-npm only when Node.js
-      is present with npm older than 9.5. npm 9.5+, pnpm 11.1+ and uv 0.9.11+ generate SBOMs themselves
+      is present and its npm has no npm sbom. npm 9.9+ and 10.2+, pnpm 11.1+ and uv 0.9.11+ generate SBOMs themselves
       and are used first when the project has their lockfile. Add cdxgen for Java/Gradle projects.
     required: false
     default: ""
@@ -238,6 +238,7 @@ runs:
       id: generate
       shell: bash
       env:
+        SBOMBOX_NO_UPDATE_CHECK: ${{ inputs.version == '' && '1' || '' }}  # the pinned CLI is upgraded with the Action
         SCAN_PATH: ${{ inputs.path }}
         FORMAT: ${{ inputs.format }}
         OUTPUT: ${{ inputs.output }}
@@ -259,6 +260,7 @@ runs:
       id: score
       shell: bash
       env:
+        SBOMBOX_NO_UPDATE_CHECK: ${{ inputs.version == '' && '1' || '' }}  # the pinned CLI is upgraded with the Action
         OUTPUT: ${{ inputs.output }}
         FAIL_UNDER: ${{ inputs.fail-under }}
       run: |
@@ -268,9 +270,13 @@ runs:
         result = json.load(open(sys.argv[1]))
         total, threshold = float(result["total"]), float(sys.argv[2] or 0)
         grade = result["grade"]["value"] if isinstance(result["grade"], dict) else result["grade"]
+        # An SBOM without components is not graded. It meets a minimum only if it says that there are none.
+        graded = result.get("graded", True)
+        low = total < threshold if graded else not result.get("states_no_dependencies")
+        print(f"graded={'true' if graded else 'false'}")
         print(f"score={total:.1f}")
         print(f"grade={' '.join(str(grade).split())}")
-        print(f"policy-status={'fail' if threshold > 0 and total < threshold else 'pass'}")
+        print(f"policy-status={'fail' if threshold > 0 and low else 'pass'}")
         PY
 
     - name: Check compliance
@@ -278,6 +284,7 @@ runs:
       if: inputs.profiles != ''
       shell: bash
       env:
+        SBOMBOX_NO_UPDATE_CHECK: ${{ inputs.version == '' && '1' || '' }}  # the pinned CLI is upgraded with the Action
         OUTPUT: ${{ inputs.output }}
         PROFILES: ${{ inputs.profiles }}
       run: |
@@ -303,6 +310,7 @@ runs:
       id: sign
       shell: bash
       env:
+        SBOMBOX_NO_UPDATE_CHECK: ${{ inputs.version == '' && '1' || '' }}  # the pinned CLI is upgraded with the Action
         MODE: ${{ inputs.sign }}
         UPLOAD: ${{ inputs.upload }}
         OUTPUT: ${{ inputs.output }}
@@ -335,6 +343,7 @@ runs:
       id: push
       shell: bash
       env:
+        SBOMBOX_NO_UPDATE_CHECK: ${{ inputs.version == '' && '1' || '' }}  # the pinned CLI is upgraded with the Action
         MODE: ${{ inputs.upload }}
         OUTPUT: ${{ inputs.output }}
         PROJECT: ${{ inputs.project }}
@@ -415,8 +424,8 @@ runs:
         then
           exit 0
         fi
-        # The last message line, skipping the CLI's telemetry notice.
-        reason="$(grep -v '^[[:space:]]*$' "$RUNNER_TEMP/sbombox-push.err" | grep -vi 'telemetry' | tail -n 1 || true)"
+        # The last message line, skipping the CLI's notices about usage data and updates.
+        reason="$(grep -v '^[[:space:]]*$' "$RUNNER_TEMP/sbombox-push.err" | grep -vE -i 'telemetry|usage data|is available \(you have|is no longer supported \(minimum' | tail -n 1 || true)"
         reason="$(one_line "${reason:-sbombox push exited with code $rc}")"
         if [ "$FAIL_ON_GATE" = "true" ]; then
           # Fails in the last step, after the summary and artifact.
@@ -453,6 +462,7 @@ runs:
       env:
         SCORE: ${{ steps.score.outputs.score }}
         GRADE: ${{ steps.score.outputs.grade }}
+        GRADED: ${{ steps.score.outputs.graded }}
         POLICY: ${{ steps.score.outputs.policy-status }}
         FAIL_UNDER: ${{ inputs.fail-under }}
         UPLOADED: ${{ steps.push.outputs.uploaded }}
@@ -471,7 +481,11 @@ runs:
           if [ "$GENERATED" != "success" ]; then
             echo "| SBOM | generation failed, see the *Generate SBOM* step |"
           else
-            echo "| Score | **${SCORE:-?}** / 10 (grade ${GRADE:-?}) |"
+            if [ "$GRADED" = "false" ]; then
+              echo "| Score | not graded: the SBOM lists no components |"
+            else
+              echo "| Score | **${SCORE:-?}** / 10 (grade ${GRADE:-?}) |"
+            fi
             if [ "${FAIL_UNDER:-0}" != "0" ]; then echo "| Gate | ${POLICY:-?} (minimum ${FAIL_UNDER}) |"; fi
             [ -f "$RUNNER_TEMP/sbombox-compliance.md" ] && cat "$RUNNER_TEMP/sbombox-compliance.md"
             if [ "$UPLOADED" = "true" ]; then
@@ -491,8 +505,13 @@ runs:
       shell: bash
       env:
         SCORE: ${{ steps.score.outputs.score }}
+        GRADED: ${{ steps.score.outputs.graded }}
         FAIL_UNDER: ${{ inputs.fail-under }}
       run: |
+        if [ "$GRADED" = "false" ]; then
+          echo "::error title=SBOM lists no components::fail-under needs a score, or an SBOM that says there are no dependencies. Check that the project's lockfile is committed."
+          exit 1
+        fi
         echo "::error title=SBOM score too low::Score ${SCORE} is below the minimum ${FAIL_UNDER}."
         exit 1
 

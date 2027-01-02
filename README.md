@@ -27,7 +27,9 @@ jobs:
           project: <project-uuid>
 ```
 
-Don't have a project yet? Run `sbombox init` in your repository (install with `curl -fsSL https://sbombox.com/install.sh | sh`). It creates the project, trusts this repository's CI and writes this workflow for you.
+The action runs on Linux and macOS runners.
+
+To set this up from your machine, create a project in [SBOMBox](https://sbombox.com), then run `sbombox login` and `sbombox init` in your repository (install with `curl -fsSL https://sbombox.com/install.sh | sh`). `init` trusts this repository's CI and writes this workflow for you.
 
 Every run is recorded. The SBOM is uploaded *before* any quality gate fails the job, and a copy is kept as a workflow artifact, so a failed build still leaves evidence.
 
@@ -70,6 +72,8 @@ The action uses the SBOM that BuildKit attached to the image (`docker buildx bui
 
 **Several services in one repository**
 
+Run `sbombox init` in each service's folder to have this written for you.
+
 ```yaml
     strategy:
       matrix:
@@ -111,7 +115,7 @@ The action uses the SBOM that BuildKit attached to the image (`docker buildx bui
 | `token` | | SBOMBox API token. Leave empty to sign in keylessly with the job's OIDC identity. |
 | `output` | `sbom.json` | Where to write the SBOM. |
 | `artifact-name` | `sbom` | Workflow artifact holding the SBOM and score. Set one per matrix job. Empty skips the artifact. |
-| `version` | *pinned* | Empty uses the CLI version pinned in this release (0.1.5 in v1.2.0), with every package checked against its SHA-256. `latest` uses SBOMBox's current version, or a CLI already on the runner. An exact version, e.g. `0.1.3`, is installed from PyPI without the hash check. |
+| `version` | *pinned* | Empty uses the CLI version pinned in this release (0.1.7 in v1.3.0), with every package checked against its SHA-256. `latest` uses SBOMBox's current version, or a CLI already on the runner. An exact version, e.g. `0.1.3`, is installed from PyPI without the hash check. |
 | `generators` | *auto* | SBOM generators to install: `syft`, `cyclonedx-py`, `cyclonedx-npm`, `cdxgen`, `auto`, `all` or `none`. Add `cdxgen` for Java and Gradle projects. |
 | `generator` | | Force which generator runs, in order of preference, e.g. `npm-sbom` or `cyclonedx-npm,syft`. |
 | `syft-version` | `v1.57.1` | syft version to install. |
@@ -164,10 +168,10 @@ See the [CI docs](https://sbombox.com/docs/github-action) for the full setup.
 
 ## Versioning and pinning
 
-Releases follow [semantic versioning](https://semver.org). Each release gets an immutable tag (`v1.2.0`), and the major tag (`v1`) moves to the newest release in that line. Breaking changes only ship in a new major version.
+Releases follow [semantic versioning](https://semver.org). Each release gets an immutable tag (`v1.3.0`), and the major tag (`v1`) moves to the newest release in that line. Breaking changes only ship in a new major version.
 
 - `@v1` gets fixes and new features automatically.
-- `@v1.2.0` stays on one release.
+- `@v1.3.0` stays on one release.
 - `@<full-commit-sha>` is the strictest option, and what most supply-chain policies require. Dependabot and Renovate can keep a SHA pin up to date.
 
 Release notes are in [CHANGELOG.md](CHANGELOG.md).

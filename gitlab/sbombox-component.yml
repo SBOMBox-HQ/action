@@ -7,7 +7,7 @@
 # Then in .gitlab-ci.yml, pinned to a release tag:
 #
 #   include:
-#     - remote: 'https://raw.githubusercontent.com/SBOMBox-HQ/action/v1.2.0/gitlab/sbombox-component.yml'
+#     - remote: 'https://raw.githubusercontent.com/SBOMBox-HQ/action/v1.3.0/gitlab/sbombox-component.yml'
 #       inputs:
 #         project: "<project-uuid>"
 #
@@ -24,7 +24,7 @@
 # against their own SHA-256 (cli.lock.txt), and so are uv and syft.
 #
 # Results for later jobs (artifacts:reports:dotenv): SBOMBOX_SCORE,
-# SBOMBOX_GRADE, SBOMBOX_POLICY_STATUS, SBOMBOX_UPLOADED, SBOMBOX_SBOM_ID,
+# SBOMBOX_GRADE, SBOMBOX_GRADED, SBOMBOX_POLICY_STATUS, SBOMBOX_UPLOADED, SBOMBOX_SBOM_ID,
 # SBOMBOX_PROVENANCE_LEVEL, SBOMBOX_GATE_STATUS and SBOMBOX_GATE_SUMMARY.
 # Files kept with the job: sbom.json, its Sigstore bundle when signed, and
 # sbombox-score.json.
@@ -136,10 +136,10 @@ sbombox:
     SBX_IN_API_URL: { value: "$[[ inputs.api-url ]]", expand: false }
     SBX_IN_INSTALLER_URL: { value: "$[[ inputs.installer-url ]]", expand: false }
     # Written by the release workflow when this file is published.
-    SBX_RELEASE_REF: "v1.2.0"
-    SBX_INSTALLER_SHA256: "7f66737aec4eb943986c74ae2a1f079d84273750ddaf9375bd256aceb1a6ac68"
-    SBX_LOCK_SHA256: "17fdaacc5ea2db6011a1753a936f73ef25a094f4221e544f290847be34625687"
-    SBX_LOCK_SIGSTORE_SHA256: "692ca92b8ecd1cdcfc8adb799d7038fd09f940dffd083194ef084854808d001d"
+    SBX_RELEASE_REF: "v1.3.0"
+    SBX_INSTALLER_SHA256: "7bc6cab02c969dbb76aab20f35caee850d49f237866a2d9e70899f22f59b0b9f"
+    SBX_LOCK_SHA256: "0e279267d384d37396014fc5ef8f2d68e30dc6b216b59e8184da982e0c5a6e3d"
+    SBX_LOCK_SIGSTORE_SHA256: "b7886be229c954d319f8ec507219bda9e71436622915ff52756d6c9040447916"
   id_tokens:
     # The CLI reads SBOMBOX_ID_TOKEN and exchanges it for a 15-minute,
     # single-project upload token. The audience must match the API's.
@@ -240,9 +240,13 @@ sbombox:
       result = json.load(open(sys.argv[1]))
       total, threshold = float(result["total"]), float(sys.argv[2] or 0)
       grade = result["grade"]["value"] if isinstance(result["grade"], dict) else result["grade"]
+      # An SBOM without components is not graded. It meets a minimum only if it says that there are none.
+      graded = result.get("graded", True)
+      low = total < threshold if graded else not result.get("states_no_dependencies")
+      print(f"SBOMBOX_GRADED={'true' if graded else 'false'}")
       print(f"SBOMBOX_SCORE={total:.1f}")
       print(f"SBOMBOX_GRADE={grade}")
-      print(f"SBOMBOX_POLICY_STATUS={'fail' if threshold > 0 and total < threshold else 'pass'}")
+      print(f"SBOMBOX_POLICY_STATUS={'fail' if threshold > 0 and low else 'pass'}")
       PY
     - |
       for profile in $(printf '%s' "$profiles" | tr ',' ' '); do
@@ -343,8 +347,8 @@ sbombox:
           gate_summary="$(sed -n 's/^SBOMBOX_GATE_SUMMARY=//p' "$sbx_tmp/push.env")"
           echo "Uploaded: $(sed -n 's/^SBOMBOX_SBOM_ID=//p' "$sbx_tmp/push.env") (provenance $(sed -n 's/^SBOMBOX_PROVENANCE_LEVEL=//p' "$sbx_tmp/push.env"))"
         else
-          # The last message line, skipping the CLI's telemetry notice.
-          reason="$(grep -v '^[[:space:]]*$' "$sbx_tmp/push.err" | grep -vi 'telemetry' | tail -n 1 || true)"
+          # The last message line, skipping the CLI's notices about usage data and updates.
+          reason="$(grep -v '^[[:space:]]*$' "$sbx_tmp/push.err" | grep -vE -i 'telemetry|usage data|is available \(you have|is no longer supported \(minimum' | tail -n 1 || true)"
           reason="$(one_line "${reason:-sbombox push exited with code $rc}")"
           if [ "$fail_on_gate" = "true" ]; then
             # Fails below, after everything is recorded.
@@ -369,7 +373,10 @@ sbombox:
     # Enforce last, after everything above is recorded.
     - |
       status=0
-      if grep -q '^SBOMBOX_POLICY_STATUS=fail$' sbombox.env; then
+      if grep -q '^SBOMBOX_POLICY_STATUS=fail$' sbombox.env && grep -q '^SBOMBOX_GRADED=false$' sbombox.env; then
+        echo "ERROR: The SBOM lists no components. fail-under needs a score, or an SBOM that says there are no dependencies." >&2
+        status=1
+      elif grep -q '^SBOMBOX_POLICY_STATUS=fail$' sbombox.env; then
         echo "ERROR: SBOM score $(sed -n 's/^SBOMBOX_SCORE=//p' sbombox.env) is below the minimum $fail_under." >&2
         status=1
       fi

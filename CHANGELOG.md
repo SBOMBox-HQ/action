@@ -2,6 +2,26 @@
 
 Notable changes to the SBOMBox GitHub Action, the pre-commit hook and the GitLab CI component. Releases follow [semantic versioning](https://semver.org), and the major tag (`v1`) always points at the newest `v1.x.y`.
 
+## v1.3.0
+
+### Development packages are left out (CLI 0.1.7)
+
+- **SBOMs list what you ship.** With v1.2.0, packages for development and tests could be listed as part of your software, for pnpm, uv, Poetry, PDM, requirements files, Bun, Bundler, Cargo, Mix, Dart and some projects without a lockfile.
+- **More complete Java and .NET.** More kinds of Gradle, Maven and Ant builds are followed without running them, and .NET projects with several target frameworks.
+- **SPDX files pass SPDX's own validator** in more cases: projects without dependencies, and those that name Rust, Ruby or another product with a hyphen. Vulnerabilities in such products are matched now.
+- The names of your own packages are not sent to public registries when `path` is one folder of a repository.
+
+The [0.1.6](https://github.com/SBOMBox-HQ/cli/releases/tag/v0.1.6) and [0.1.7](https://github.com/SBOMBox-HQ/cli/releases/tag/v0.1.7) release notes list everything.
+
+**Before you upgrade:** expect fewer packages, and another score. If you use `fail-under` or `fail-on-gate`, run this release once without them and check the result.
+
+### Action and GitLab component
+
+- **An SBOM without components is not graded.** The job summary says "not graded" instead of F. `fail-under` passes if the SBOM states that the project has no third-party packages, and fails if the SBOM is merely empty.
+- **A refused upload says why.** When a newer CLI was out, the message named that instead of the reason, such as a repository that is not trusted.
+- The pinned CLI no longer tells you to upgrade it. It is upgraded with the action.
+- `cyclonedx-npm` is installed when npm has no `npm sbom` command: npm before 9.9, and 10.0 and 10.1.
+
 ## v1.2.0
 
 ### More complete SBOMs (CLI 0.1.5)

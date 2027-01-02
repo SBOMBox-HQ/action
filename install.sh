@@ -12,8 +12,8 @@
 #         against a SHA-256 written in this file;
 #       - cyclonedx-py: the native Python generator (installed through uv);
 #       - cyclonedx-npm: the native npm generator, only if Node.js 20+ is
-#         present and its npm is older than 9.5. npm 9.5+, pnpm 11.1+ and
-#         uv 0.9.11+ make SBOMs themselves, so nothing is installed for them.
+#         present and its npm has no `npm sbom`. npm 9.9+ and 10.2+, pnpm 11.1+
+#         and uv 0.9.11+ make SBOMs themselves, so nothing is installed for them.
 #       - cyclonedx-dotnet: the native .NET generator, only if the dotnet
 #         SDK is present (installed as a .NET global tool).
 #     Tools already installed are left alone. sbombox picks the most accurate
@@ -301,11 +301,15 @@ install_npm_tool() { # install_npm_tool COMMAND PACKAGE@VERSION REQUIRED(0|1) MI
   npm install -g --silent --ignore-scripts "$2" >/dev/null 2>&1 || warn "npm could not install $2 (try with a user-writable npm prefix)"
 }
 
-npm_has_sbom() { # npm 9.5+ ships `npm sbom`, which sbombox prefers anyway
+npm_has_sbom() { # npm 9.9+ and 10.2+ have `npm sbom`, which sbombox prefers anyway
   need npm || return 1
   v="$(npm --version 2>/dev/null || echo 0.0.0)"
   major="${v%%.*}"; rest="${v#*.}"; minor="${rest%%.*}"
-  [ "$major" -gt 9 ] 2>/dev/null || { [ "$major" -eq 9 ] && [ "$minor" -ge 5 ]; } 2>/dev/null
+  case "$major" in
+    9) [ "$minor" -ge 9 ] 2>/dev/null ;;
+    10) [ "$minor" -ge 2 ] 2>/dev/null ;;
+    *) [ "$major" -gt 10 ] 2>/dev/null ;;
+  esac
 }
 
 install_cyclonedx_py() {
